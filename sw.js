@@ -19,8 +19,8 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   if (!e.request.url.startsWith('http')) return;
-  // Don't cache Supabase API calls
-  if (e.request.url.includes('supabase.co')) return;
+  // Don't cache backend API calls
+  if (e.request.url.includes('/api/')) return;
   e.respondWith(
     fetch(e.request)
       .then(res => {

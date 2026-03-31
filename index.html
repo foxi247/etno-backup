@@ -1256,8 +1256,8 @@ footer{background:var(--bg2);border-top:1px solid var(--border);padding:48px 24p
             </div>
           </div>
           <div class="admin-card" style="margin-top:0;">
-            <div class="admin-card-title">✅ Данные в облаке (Supabase)</div>
-            <p style="font-size:13px;color:#555;line-height:1.6;">Все изменения синхронизируются в реальном времени между устройствами через Supabase.</p>
+            <div class="admin-card-title">✅ Данные в MySQL базе данных</div>
+            <p style="font-size:13px;color:#555;line-height:1.6;">Все изменения сохраняются в MySQL через backend API и синхронизируются между устройствами.</p>
           </div>
           <div class="admin-card" style="border:1px solid rgba(192,57,43,.25);background:rgba(192,57,43,.04);">
             <div class="admin-card-title" style="color:#c0392b;">⚠️ Опасная зона</div>
@@ -1730,12 +1730,11 @@ function esc(s) {
 }
 
 // ═══════════════════════════════════════════════
-// SUPABASE CONFIG
+// BACKEND API CONFIG
 // ═══════════════════════════════════════════════
-const SUPA_URL = 'https://jzomcwnyejkvnezcojpf.supabase.co';
-const SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imp6b21jd255ZWprdm5lemNvanBmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzMyMzk0NDIsImV4cCI6MjA4ODgxNTQ0Mn0.5uWQKXnKE4TfCjgMreMcv9QepInWlcsIGBvAL0Yv8KE';
-const VAPID_PUBLIC_KEY = 'BM-MSF7NVsYVQTBm2AjoKpHoxTpJkzkptvr312mmyT9t-051QUt5yYKqUOxhVZMQUFKDxt9ias7Gpa_U5E8J7gA';
-const PUSH_EDGE_URL = SUPA_URL + '/functions/v1/send-push';
+// Оставьте пустым для одного домена (фронт и бэк на одном сервере)
+// Или укажите полный URL: const API_BASE = 'https://api.kaytagi.ru';
+const API_BASE = '';
 const CART_KEY = 'kaytagi_cart_v2';
 const AUTH_KEY = 'kaytagi_auth_v2';
 const TABLE_KEY = 'kaytagi_table_v2';
@@ -1746,48 +1745,23 @@ const TABLE_EXPIRES_KEY = 'kaytagi_table_expires_v2';
 const CALL_COOLDOWN_KEY = 'kaytagi_call_cd_v1';
 const EXT_SETTINGS_KEY = 'kaytagi_ext_v1';
 
-async function supa(path, options={}) {
+// ── Backend API helper ─────────────────────────────────────────
+async function api(path, options={}) {
   try {
-    const res = await fetch(SUPA_URL + '/rest/v1/' + path, {
-      headers: {
-        'apikey': SUPA_KEY,
-        'Authorization': 'Bearer ' + SUPA_KEY,
-        'Content-Type': 'application/json',
-        'Prefer': options.prefer || 'return=representation',
-        ...options.headers
-      },
+    const url = API_BASE + '/api/' + path;
+    const config = {
       method: options.method || 'GET',
-      body: options.body ? JSON.stringify(options.body) : undefined
-    });
-    if (!res.ok) { const e = await res.text(); console.error('Supa err:', e); return null; }
-    const t = await res.text();
-    return t ? JSON.parse(t) : [];
-  } catch(e) { console.error('Supa fetch err:', e); return null; }
-}
-
-// Supabase Realtime channel
-function supaRealtime(table, callback) {
-  const wsUrl = SUPA_URL.replace('https','wss') + '/realtime/v1/websocket?apikey=' + SUPA_KEY + '&vsn=1.0.0';
-  let ws;
-  let heartbeat;
-  function connect() {
-    try {
-      ws = new WebSocket(wsUrl);
-      ws.onopen = () => {
-        ws.send(JSON.stringify({topic:'realtime:public:'+table,event:'phx_join',payload:{},ref:'1'}));
-        heartbeat = setInterval(() => ws.send(JSON.stringify({topic:'phoenix',event:'heartbeat',payload:{},ref:'hb'})), 20000);
-      };
-      ws.onmessage = (e) => {
-        try {
-          const msg = JSON.parse(e.data);
-          if (msg.event === 'INSERT' || msg.event === 'UPDATE' || msg.event === 'DELETE') callback(msg);
-        } catch(err){}
-      };
-      ws.onclose = () => { clearInterval(heartbeat); setTimeout(connect, 3000); };
-      ws.onerror = () => ws.close();
-    } catch(e){}
-  }
-  connect();
+      headers: { 'Content-Type': 'application/json' },
+    };
+    if (options.body !== undefined) config.body = JSON.stringify(options.body);
+    const res = await fetch(url, config);
+    if (res.status === 204) return null;
+    const text = await res.text();
+    if (!text) return null;
+    const data = JSON.parse(text);
+    if (!res.ok) { console.error('[API] Error', res.status, data); return null; }
+    return data;
+  } catch(e) { console.error('[API] fetch error:', e); return null; }
 }
 
 // ═══════════════════════════════════════════════
@@ -1888,112 +1862,117 @@ const DEFAULT_DATA = {
 // ═══════════════════════════════════════════════
 // SUPABASE CRUD HELPERS
 // ═══════════════════════════════════════════════
-async function loadFromSupabase() {
+function parseDbData(data, includeHidden=false) {
+  const raw = data.settings || {};
+  const stopIds = new Set((data.stoplist||[]).map(s=>s.dish_id));
+  return {
+    settings: {
+      phone:raw.phone||DEFAULT_DATA.settings.phone,
+      whatsapp:raw.whatsapp||DEFAULT_DATA.settings.whatsapp,
+      telegram:raw.telegram||DEFAULT_DATA.settings.telegram,
+      address:raw.address||DEFAULT_DATA.settings.address,
+      hours:raw.hours||DEFAULT_DATA.settings.hours,
+      mapUrl:raw.map_url||DEFAULT_DATA.settings.mapUrl,
+      tagline:raw.tagline||DEFAULT_DATA.settings.tagline,
+      herodesc:raw.herodesc||DEFAULT_DATA.settings.herodesc,
+      about1:raw.about1||DEFAULT_DATA.settings.about1,
+      about2:raw.about2||DEFAULT_DATA.settings.about2,
+      about3:raw.about3||DEFAULT_DATA.settings.about3,
+      heroImg:raw.hero_img||'',
+      aboutImg:raw.about_img||'',
+      adminEmail:raw.admin_email||DEFAULT_DATA.settings.adminEmail,
+      adminPass:raw.admin_pass||DEFAULT_DATA.settings.adminPass,
+      waitersEnabled: raw.waiters_enabled !== false && raw.waiters_enabled !== 0,
+      introLogo:raw.intro_logo||DEFAULT_DATA.settings.introLogo,
+      introSub:raw.intro_sub||DEFAULT_DATA.settings.introSub,
+      openTime:raw.open_time||'',
+      closeTime:raw.close_time||'',
+      tablesCount:raw.tables_count||10,
+      metaTitle:raw.meta_title||DEFAULT_DATA.settings.metaTitle,
+      metaDesc:raw.meta_desc||DEFAULT_DATA.settings.metaDesc,
+      heroEyebrow:raw.hero_eyebrow||EXT.heroEyebrow||DEFAULT_DATA.settings.heroEyebrow,
+      footerLogo:raw.footer_logo||EXT.footerLogo||DEFAULT_DATA.settings.footerLogo,
+      footerTagline:raw.footer_tagline||EXT.footerTagline||DEFAULT_DATA.settings.footerTagline,
+      footerCopy:raw.footer_copy||EXT.footerCopy||DEFAULT_DATA.settings.footerCopy,
+      fsNav1:raw.footer_nav1||EXT.fsNav1||DEFAULT_DATA.settings.fsNav1,
+      fsNav2:raw.footer_nav2||EXT.fsNav2||DEFAULT_DATA.settings.fsNav2,
+      fsNav3:raw.footer_nav3||EXT.fsNav3||DEFAULT_DATA.settings.fsNav3,
+      fsNav4:raw.footer_nav4||EXT.fsNav4||DEFAULT_DATA.settings.fsNav4,
+      fsNav5:raw.footer_nav5||EXT.fsNav5||DEFAULT_DATA.settings.fsNav5,
+      hmNav1:raw.hm_nav1||EXT.hmNav1||DEFAULT_DATA.settings.hmNav1,
+      hmNav2:raw.hm_nav2||EXT.hmNav2||DEFAULT_DATA.settings.hmNav2,
+      hmNav3:raw.hm_nav3||EXT.hmNav3||DEFAULT_DATA.settings.hmNav3,
+      hmNav4:raw.hm_nav4||EXT.hmNav4||DEFAULT_DATA.settings.hmNav4,
+      hmNav5:raw.hm_nav5||EXT.hmNav5||DEFAULT_DATA.settings.hmNav5,
+      hmCall:raw.hm_call||EXT.hmCall||DEFAULT_DATA.settings.hmCall,
+      hmWa:raw.hm_wa||EXT.hmWa||DEFAULT_DATA.settings.hmWa,
+      seoOgTitle:raw.seo_og_title||EXT.seoOgTitle||'',
+      seoOgDesc:raw.seo_og_desc||EXT.seoOgDesc||'',
+      seoOgImage:raw.seo_og_image||EXT.seoOgImage||'',
+      seoKeywords:raw.seo_keywords||EXT.seoKeywords||'',
+      seoRobots:raw.seo_robots||EXT.seoRobots||'index, follow',
+      seoCanonical:raw.seo_canonical||EXT.seoCanonical||'',
+      seoJsonLd:raw.seo_jsonld||EXT.seoJsonLd||'',
+    },
+    categories:(data.categories||[]).map(c=>({id:c.id,name:c.name,isActive:!!c.is_active})),
+    dishes:(data.dishes||[]).map(d=>({
+      id:d.id,categoryId:d.category_id,name:d.name,desc:d.description,
+      price:d.price,oldPrice:d.old_price,weight:d.weight,ingr:d.ingredients,
+      image:d.image,isPopular:!!d.is_popular,isNew:!!d.is_new,isSale:!!d.is_sale,
+      isSpicy:!!d.is_spicy,isHidden:!!d.is_hidden,isStop:stopIds.has(d.id)
+    })),
+    gallery:(data.gallery||[]).map(g=>({id:g.id,url:g.url,span:g.span||''})),
+    reviews:(data.reviews||[]).map(r=>({id:r.id,author:r.author,rating:r.rating,text:r.text,date:r.date,visible:!!r.visible})),
+    promotions:(data.promotions||[]).map(p=>({id:p.id,title:p.title,description:p.description,image:p.image,badgeText:p.badge_text,isActive:!!p.is_active})),
+  };
+}
+
+async function loadFromDB() {
   try {
-    const [settingsArr, categories, dishes, gallery, reviews, stoplistArr, promotions] = await Promise.all([
-      supa('settings?id=eq.1'),
-      supa('categories?order=sort_order.asc,id.asc'),
-      supa('dishes?is_hidden=eq.false&order=sort_order.asc,id.asc'),
-      supa('gallery?order=sort_order.asc,id.asc'),
-      supa('reviews?order=created_at.desc'),
-      supa('stoplist?select=dish_id'),
-      supa('promotions?is_active=eq.true&order=sort_order.asc,id.asc'),
-    ]);
-    const raw = settingsArr && settingsArr[0] ? settingsArr[0] : {};
-    const stopIds = new Set((stoplistArr||[]).map(s=>s.dish_id));
-    return {
-      settings: {
-        phone:raw.phone||DEFAULT_DATA.settings.phone,
-        whatsapp:raw.whatsapp||DEFAULT_DATA.settings.whatsapp,
-        telegram:raw.telegram||DEFAULT_DATA.settings.telegram,
-        address:raw.address||DEFAULT_DATA.settings.address,
-        hours:raw.hours||DEFAULT_DATA.settings.hours,
-        mapUrl:raw.map_url||DEFAULT_DATA.settings.mapUrl,
-        tagline:raw.tagline||DEFAULT_DATA.settings.tagline,
-        herodesc:raw.herodesc||DEFAULT_DATA.settings.herodesc,
-        about1:raw.about1||DEFAULT_DATA.settings.about1,
-        about2:raw.about2||DEFAULT_DATA.settings.about2,
-        about3:raw.about3||DEFAULT_DATA.settings.about3,
-        heroImg:raw.hero_img||'',
-        aboutImg:raw.about_img||'',
-        adminEmail:raw.admin_email||DEFAULT_DATA.settings.adminEmail,
-        adminPass:raw.admin_pass||DEFAULT_DATA.settings.adminPass,
-        waitersEnabled: raw.waiters_enabled !== false,
-        introLogo:raw.intro_logo||DEFAULT_DATA.settings.introLogo,
-        introSub:raw.intro_sub||DEFAULT_DATA.settings.introSub,
-        openTime:raw.open_time||'',
-        closeTime:raw.close_time||'',
-        tablesCount:raw.tables_count||10,
-        metaTitle:raw.meta_title||DEFAULT_DATA.settings.metaTitle,
-        metaDesc:raw.meta_desc||DEFAULT_DATA.settings.metaDesc,
-        heroEyebrow:raw.hero_eyebrow||EXT.heroEyebrow||DEFAULT_DATA.settings.heroEyebrow,
-        footerLogo:raw.footer_logo||EXT.footerLogo||DEFAULT_DATA.settings.footerLogo,
-        footerTagline:raw.footer_tagline||EXT.footerTagline||DEFAULT_DATA.settings.footerTagline,
-        footerCopy:raw.footer_copy||EXT.footerCopy||DEFAULT_DATA.settings.footerCopy,
-        fsNav1:raw.footer_nav1||EXT.fsNav1||DEFAULT_DATA.settings.fsNav1,
-        fsNav2:raw.footer_nav2||EXT.fsNav2||DEFAULT_DATA.settings.fsNav2,
-        fsNav3:raw.footer_nav3||EXT.fsNav3||DEFAULT_DATA.settings.fsNav3,
-        fsNav4:raw.footer_nav4||EXT.fsNav4||DEFAULT_DATA.settings.fsNav4,
-        fsNav5:raw.footer_nav5||EXT.fsNav5||DEFAULT_DATA.settings.fsNav5,
-        hmNav1:raw.hm_nav1||EXT.hmNav1||DEFAULT_DATA.settings.hmNav1,
-        hmNav2:raw.hm_nav2||EXT.hmNav2||DEFAULT_DATA.settings.hmNav2,
-        hmNav3:raw.hm_nav3||EXT.hmNav3||DEFAULT_DATA.settings.hmNav3,
-        hmNav4:raw.hm_nav4||EXT.hmNav4||DEFAULT_DATA.settings.hmNav4,
-        hmNav5:raw.hm_nav5||EXT.hmNav5||DEFAULT_DATA.settings.hmNav5,
-        hmCall:raw.hm_call||EXT.hmCall||DEFAULT_DATA.settings.hmCall,
-        hmWa:raw.hm_wa||EXT.hmWa||DEFAULT_DATA.settings.hmWa,
-        seoOgTitle:raw.seo_og_title||EXT.seoOgTitle||'',
-        seoOgDesc:raw.seo_og_desc||EXT.seoOgDesc||'',
-        seoOgImage:raw.seo_og_image||EXT.seoOgImage||'',
-        seoKeywords:raw.seo_keywords||EXT.seoKeywords||'',
-        seoRobots:raw.seo_robots||EXT.seoRobots||'index, follow',
-        seoCanonical:raw.seo_canonical||EXT.seoCanonical||'',
-        seoJsonLd:raw.seo_jsonld||EXT.seoJsonLd||'',
-      },
-      categories:(categories||[]).map(c=>({id:c.id,name:c.name,isActive:c.is_active})),
-      dishes:(dishes||[]).map(d=>({
-        id:d.id,categoryId:d.category_id,name:d.name,desc:d.description,
-        price:d.price,oldPrice:d.old_price,weight:d.weight,ingr:d.ingredients,
-        image:d.image,isPopular:d.is_popular,isNew:d.is_new,isSale:d.is_sale,
-        isSpicy:d.is_spicy,isHidden:d.is_hidden,isStop:stopIds.has(d.id)
-      })),
-      gallery:(gallery||[]).map(g=>({id:g.id,url:g.url,span:g.span||''})),
-      reviews:(reviews||[]).map(r=>({id:r.id,author:r.author,rating:r.rating,text:r.text,date:r.date,visible:r.visible})),
-      promotions:(promotions||[]).map(p=>({id:p.id,title:p.title,description:p.description,image:p.image,badgeText:p.badge_text,isActive:p.is_active})),
-    };
-  } catch(e) { console.error('loadFromSupabase error:',e); return JSON.parse(JSON.stringify(DEFAULT_DATA)); }
+    const data = await api('data');
+    if (!data) return JSON.parse(JSON.stringify(DEFAULT_DATA));
+    return parseDbData(data);
+  } catch(e) { console.error('loadFromDB error:',e); return JSON.parse(JSON.stringify(DEFAULT_DATA)); }
 }
 
 async function saveSettingsOnly(s) {
-  await supa('settings?id=eq.1',{method:'PATCH',prefer:'return=minimal',body:{
-    phone:s.phone,whatsapp:s.whatsapp,telegram:s.telegram,address:s.address,
-    hours:s.hours,map_url:s.mapUrl,tagline:s.tagline,herodesc:s.herodesc,
-    about1:s.about1,about2:s.about2,about3:s.about3,
-    hero_img:s.heroImg,about_img:s.aboutImg,admin_email:s.adminEmail,admin_pass:s.adminPass,
+  await api('settings', {method:'PUT', body:{
+    phone:s.phone, whatsapp:s.whatsapp, telegram:s.telegram, address:s.address,
+    hours:s.hours, map_url:s.mapUrl, tagline:s.tagline, herodesc:s.herodesc,
+    about1:s.about1, about2:s.about2, about3:s.about3,
+    hero_img:s.heroImg, about_img:s.aboutImg, admin_email:s.adminEmail, admin_pass:s.adminPass,
     waiters_enabled:s.waitersEnabled!==false,
-    intro_logo:s.introLogo||'',intro_sub:s.introSub||'',
-    open_time:s.openTime||null,close_time:s.closeTime||null,tables_count:s.tablesCount||10,
-    meta_title:s.metaTitle||'',meta_desc:s.metaDesc||''
+    intro_logo:s.introLogo||'', intro_sub:s.introSub||'',
+    open_time:s.openTime||null, close_time:s.closeTime||null, tables_count:s.tablesCount||10,
+    meta_title:s.metaTitle||'', meta_desc:s.metaDesc||'',
+    hero_eyebrow:s.heroEyebrow||'',
+    footer_logo:s.footerLogo||'', footer_tagline:s.footerTagline||'', footer_copy:s.footerCopy||'',
+    footer_nav1:s.fsNav1||'', footer_nav2:s.fsNav2||'', footer_nav3:s.fsNav3||'',
+    footer_nav4:s.fsNav4||'', footer_nav5:s.fsNav5||'',
+    hm_nav1:s.hmNav1||'', hm_nav2:s.hmNav2||'', hm_nav3:s.hmNav3||'',
+    hm_nav4:s.hmNav4||'', hm_nav5:s.hmNav5||'',
+    hm_call:s.hmCall||'', hm_wa:s.hmWa||'',
+    seo_og_title:s.seoOgTitle||'', seo_og_desc:s.seoOgDesc||'', seo_og_image:s.seoOgImage||'',
+    seo_keywords:s.seoKeywords||'', seo_robots:s.seoRobots||'index, follow',
+    seo_canonical:s.seoCanonical||'', seo_jsonld:s.seoJsonLd||''
   }});
-  // Save extended settings in a separate PATCH (new columns — needs SQL migration run first)
-  await saveExtToSupabase(s);
 }
 
 async function saveExtToSupabase(s) {
-  // Separate PATCH so existing settings save never breaks if columns don't exist yet
-  const res = await supa('settings?id=eq.1',{method:'PATCH',prefer:'return=minimal',body:{
-    hero_eyebrow: s.heroEyebrow||'',
-    footer_logo: s.footerLogo||'', footer_tagline: s.footerTagline||'', footer_copy: s.footerCopy||'',
-    footer_nav1: s.fsNav1||'', footer_nav2: s.fsNav2||'', footer_nav3: s.fsNav3||'',
-    footer_nav4: s.fsNav4||'', footer_nav5: s.fsNav5||'',
-    hm_nav1: s.hmNav1||'', hm_nav2: s.hmNav2||'', hm_nav3: s.hmNav3||'',
-    hm_nav4: s.hmNav4||'', hm_nav5: s.hmNav5||'',
-    hm_call: s.hmCall||'', hm_wa: s.hmWa||'',
-    seo_og_title: s.seoOgTitle||'', seo_og_desc: s.seoOgDesc||'', seo_og_image: s.seoOgImage||'',
-    seo_keywords: s.seoKeywords||'', seo_robots: s.seoRobots||'index, follow',
-    seo_canonical: s.seoCanonical||'', seo_jsonld: s.seoJsonLd||''
+  // Сохраняем расширенные настройки через единый PUT /api/settings
+  await api('settings', {method:'PUT', body:{
+    hero_eyebrow:s.heroEyebrow||'',
+    footer_logo:s.footerLogo||'', footer_tagline:s.footerTagline||'', footer_copy:s.footerCopy||'',
+    footer_nav1:s.fsNav1||'', footer_nav2:s.fsNav2||'', footer_nav3:s.fsNav3||'',
+    footer_nav4:s.fsNav4||'', footer_nav5:s.fsNav5||'',
+    hm_nav1:s.hmNav1||'', hm_nav2:s.hmNav2||'', hm_nav3:s.hmNav3||'',
+    hm_nav4:s.hmNav4||'', hm_nav5:s.hmNav5||'',
+    hm_call:s.hmCall||'', hm_wa:s.hmWa||'',
+    seo_og_title:s.seoOgTitle||'', seo_og_desc:s.seoOgDesc||'', seo_og_image:s.seoOgImage||'',
+    seo_keywords:s.seoKeywords||'', seo_robots:s.seoRobots||'index, follow',
+    seo_canonical:s.seoCanonical||'', seo_jsonld:s.seoJsonLd||''
   }});
-  // Always mirror to localStorage as fallback
+  // Зеркалируем в localStorage как запасной вариант
   EXT = {
     heroEyebrow:s.heroEyebrow, footerLogo:s.footerLogo, footerTagline:s.footerTagline, footerCopy:s.footerCopy,
     fsNav1:s.fsNav1, fsNav2:s.fsNav2, fsNav3:s.fsNav3, fsNav4:s.fsNav4, fsNav5:s.fsNav5,
@@ -2003,71 +1982,14 @@ async function saveExtToSupabase(s) {
     seoKeywords:s.seoKeywords, seoRobots:s.seoRobots, seoCanonical:s.seoCanonical, seoJsonLd:s.seoJsonLd
   };
   saveExtSettings();
-  return res;
 }
 
 async function reloadDB(includeHidden=false) {
-  const dishQuery = includeHidden ? 'dishes?order=sort_order.asc,id.asc' : 'dishes?is_hidden=eq.false&order=sort_order.asc,id.asc';
-  const [settingsArr,categories,dishes,gallery,reviews,stoplistArr,promotions] = await Promise.all([
-    supa('settings?id=eq.1'),
-    supa('categories?order=sort_order.asc,id.asc'),
-    supa(dishQuery),
-    supa('gallery?order=sort_order.asc,id.asc'),
-    supa('reviews?order=created_at.desc'),
-    supa('stoplist?select=dish_id'),
-    supa('promotions?order=sort_order.asc,id.asc'),
-  ]);
-  const raw = settingsArr&&settingsArr[0]?settingsArr[0]:{};
-  const stopIds = new Set((stoplistArr||[]).map(s=>s.dish_id));
-  DB.settings = {
-    phone:raw.phone||'',whatsapp:raw.whatsapp||'',telegram:raw.telegram||'',
-    address:raw.address||'',hours:raw.hours||'',mapUrl:raw.map_url||'',
-    tagline:raw.tagline||'',herodesc:raw.herodesc||'',
-    about1:raw.about1||'',about2:raw.about2||'',about3:raw.about3||'',
-    heroImg:raw.hero_img||'',aboutImg:raw.about_img||'',
-    adminEmail:raw.admin_email||'admin@kaytagi.ru',adminPass:raw.admin_pass||'admin123',
-    waitersEnabled: raw.waiters_enabled !== false,
-    introLogo:raw.intro_logo||DEFAULT_DATA.settings.introLogo,
-    introSub:raw.intro_sub||DEFAULT_DATA.settings.introSub,
-    openTime:raw.open_time||'',
-    closeTime:raw.close_time||'',
-    tablesCount:raw.tables_count||10,
-    metaTitle:raw.meta_title||DEFAULT_DATA.settings.metaTitle,
-    metaDesc:raw.meta_desc||DEFAULT_DATA.settings.metaDesc,
-    heroEyebrow:raw.hero_eyebrow||EXT.heroEyebrow||DEFAULT_DATA.settings.heroEyebrow,
-    footerLogo:raw.footer_logo||EXT.footerLogo||DEFAULT_DATA.settings.footerLogo,
-    footerTagline:raw.footer_tagline||EXT.footerTagline||DEFAULT_DATA.settings.footerTagline,
-    footerCopy:raw.footer_copy||EXT.footerCopy||DEFAULT_DATA.settings.footerCopy,
-    fsNav1:raw.footer_nav1||EXT.fsNav1||DEFAULT_DATA.settings.fsNav1,
-    fsNav2:raw.footer_nav2||EXT.fsNav2||DEFAULT_DATA.settings.fsNav2,
-    fsNav3:raw.footer_nav3||EXT.fsNav3||DEFAULT_DATA.settings.fsNav3,
-    fsNav4:raw.footer_nav4||EXT.fsNav4||DEFAULT_DATA.settings.fsNav4,
-    fsNav5:raw.footer_nav5||EXT.fsNav5||DEFAULT_DATA.settings.fsNav5,
-    hmNav1:raw.hm_nav1||EXT.hmNav1||DEFAULT_DATA.settings.hmNav1,
-    hmNav2:raw.hm_nav2||EXT.hmNav2||DEFAULT_DATA.settings.hmNav2,
-    hmNav3:raw.hm_nav3||EXT.hmNav3||DEFAULT_DATA.settings.hmNav3,
-    hmNav4:raw.hm_nav4||EXT.hmNav4||DEFAULT_DATA.settings.hmNav4,
-    hmNav5:raw.hm_nav5||EXT.hmNav5||DEFAULT_DATA.settings.hmNav5,
-    hmCall:raw.hm_call||EXT.hmCall||DEFAULT_DATA.settings.hmCall,
-    hmWa:raw.hm_wa||EXT.hmWa||DEFAULT_DATA.settings.hmWa,
-    seoOgTitle:raw.seo_og_title||EXT.seoOgTitle||'',
-    seoOgDesc:raw.seo_og_desc||EXT.seoOgDesc||'',
-    seoOgImage:raw.seo_og_image||EXT.seoOgImage||'',
-    seoKeywords:raw.seo_keywords||EXT.seoKeywords||'',
-    seoRobots:raw.seo_robots||EXT.seoRobots||'index, follow',
-    seoCanonical:raw.seo_canonical||EXT.seoCanonical||'',
-    seoJsonLd:raw.seo_jsonld||EXT.seoJsonLd||'',
-  };
-  DB.categories=(categories||[]).map(c=>({id:c.id,name:c.name,isActive:c.is_active}));
-  DB.dishes=(dishes||[]).map(d=>({
-    id:d.id,categoryId:d.category_id,name:d.name,desc:d.description,
-    price:d.price,oldPrice:d.old_price,weight:d.weight,ingr:d.ingredients,
-    image:d.image,isPopular:d.is_popular,isNew:d.is_new,isSale:d.is_sale,
-    isSpicy:d.is_spicy,isHidden:d.is_hidden,isStop:stopIds.has(d.id)
-  }));
-  DB.gallery=(gallery||[]).map(g=>({id:g.id,url:g.url,span:g.span||''}));
-  DB.reviews=(reviews||[]).map(r=>({id:r.id,author:r.author,rating:r.rating,text:r.text,date:r.date,visible:r.visible}));
-  DB.promotions=(promotions||[]).map(p=>({id:p.id,title:p.title,description:p.description,image:p.image,badgeText:p.badge_text,isActive:p.is_active}));
+  const suffix = includeHidden ? '?hidden=1' : '';
+  const data = await api('data' + suffix);
+  if (!data) return DB;
+  const parsed = parseDbData(data, includeHidden);
+  Object.assign(DB, parsed);
   return DB;
 }
 
@@ -2095,41 +2017,41 @@ function saveExtSettings() {
 }
 
 // Category CRUD
-async function sbAddCategory(name){return await supa('categories',{method:'POST',body:{name,is_active:true}});}
-async function sbToggleCategory(id,isActive){return await supa('categories?id=eq.'+id,{method:'PATCH',prefer:'return=minimal',body:{is_active:isActive}});}
-async function sbDeleteCategory(id){return await supa('categories?id=eq.'+id,{method:'DELETE',prefer:'return=minimal'});}
+async function sbAddCategory(name){return await api('categories',{method:'POST',body:{name,is_active:true}});}
+async function sbToggleCategory(id,isActive){return await api('categories/'+id,{method:'PUT',body:{is_active:isActive}});}
+async function sbDeleteCategory(id){return await api('categories/'+id,{method:'DELETE'});}
 
 // Dish CRUD
 async function sbSaveDish(data,editId=null){
   const body={category_id:data.categoryId,name:data.name,description:data.desc,price:data.price,old_price:data.oldPrice,weight:data.weight,ingredients:data.ingr,image:data.image,is_popular:data.isPopular,is_new:data.isNew,is_sale:data.isSale,is_spicy:data.isSpicy,is_hidden:data.isHidden};
-  if(editId) return await supa('dishes?id=eq.'+editId,{method:'PATCH',prefer:'return=minimal',body});
-  return await supa('dishes',{method:'POST',body});
+  if(editId) return await api('dishes/'+editId,{method:'PUT',body});
+  return await api('dishes',{method:'POST',body});
 }
-async function sbDeleteDish(id){return await supa('dishes?id=eq.'+id,{method:'DELETE',prefer:'return=minimal'});}
-async function sbToggleDish(id,isHidden){return await supa('dishes?id=eq.'+id,{method:'PATCH',prefer:'return=minimal',body:{is_hidden:isHidden}});}
+async function sbDeleteDish(id){return await api('dishes/'+id,{method:'DELETE'});}
+async function sbToggleDish(id,isHidden){return await api('dishes/'+id,{method:'PUT',body:{is_hidden:isHidden}});}
 
 // Gallery CRUD
-async function sbAddGallery(url,span=''){return await supa('gallery',{method:'POST',body:{url,span}});}
-async function sbDeleteGallery(id){return await supa('gallery?id=eq.'+id,{method:'DELETE',prefer:'return=minimal'});}
+async function sbAddGallery(url,span=''){return await api('gallery',{method:'POST',body:{url,span}});}
+async function sbDeleteGallery(id){return await api('gallery/'+id,{method:'DELETE'});}
 
 // Reviews CRUD
-async function sbAddReview(author,rating,text){return await supa('reviews',{method:'POST',body:{author,rating,text,visible:true}});}
-async function sbToggleReview(id,visible){return await supa('reviews?id=eq.'+id,{method:'PATCH',prefer:'return=minimal',body:{visible}});}
-async function sbDeleteReview(id){return await supa('reviews?id=eq.'+id,{method:'DELETE',prefer:'return=minimal'});}
+async function sbAddReview(author,rating,text){return await api('reviews',{method:'POST',body:{author,rating,text,visible:true}});}
+async function sbToggleReview(id,visible){return await api('reviews/'+id,{method:'PUT',body:{visible}});}
+async function sbDeleteReview(id){return await api('reviews/'+id,{method:'DELETE'});}
 
 // Stoplist CRUD
 async function sbAddStoplist(dishId,reason=''){
-  return await supa('stoplist',{method:'POST',prefer:'return=minimal',body:{dish_id:dishId,reason}});
+  return await api('stoplist',{method:'POST',body:{dish_id:dishId,reason}});
 }
-async function sbRemoveStoplist(dishId){return await supa('stoplist?dish_id=eq.'+dishId,{method:'DELETE',prefer:'return=minimal'});}
+async function sbRemoveStoplist(dishId){return await api('stoplist/dish/'+dishId,{method:'DELETE'});}
 
 // Waiter CRUD
-async function sbAddWaiter(name,login,password){return await supa('waiters',{method:'POST',body:{name,login,password,is_active:true,is_online:false}});}
-async function sbDeleteWaiter(id){return await supa('waiters?id=eq.'+id,{method:'DELETE',prefer:'return=minimal'});}
-async function sbGetWaiters(){return await supa('waiters?order=id.asc');}
-async function sbSetWaiterOnline(id,isOnline){return await supa('waiters?id=eq.'+id,{method:'PATCH',prefer:'return=minimal',body:{is_online:isOnline}});}
-async function sbSavePushSub(waiterId, subscription){return await supa('push_subscriptions',{method:'POST',body:{waiter_id:waiterId,subscription,user_agent:navigator.userAgent}});}
-async function sbDeletePushSub(waiterId){return await supa('push_subscriptions?waiter_id=eq.'+waiterId,{method:'DELETE',prefer:'return=minimal'});}
+async function sbAddWaiter(name,login,password){return await api('waiters',{method:'POST',body:{name,login,password,is_active:true,is_online:false}});}
+async function sbDeleteWaiter(id){return await api('waiters/'+id,{method:'DELETE'});}
+async function sbGetWaiters(){return await api('waiters');}
+async function sbSetWaiterOnline(id,isOnline){return await api('waiters/'+id,{method:'PUT',body:{is_online:isOnline}});}
+async function sbSavePushSub(waiterId,subscription){return await api('push-subscriptions',{method:'POST',body:{waiter_id:waiterId,subscription,user_agent:navigator.userAgent}});}
+async function sbDeletePushSub(waiterId){return await api('push-subscriptions/waiter/'+waiterId,{method:'DELETE'});}
 
 async function subscribePush(waiterId) {
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
@@ -2140,9 +2062,12 @@ async function subscribePush(waiterId) {
     // Unsubscribe existing first
     const existing = await reg.pushManager.getSubscription();
     if (existing) await existing.unsubscribe();
+    // Получаем VAPID public key с бэкенда
+    const keyData = await api('vapid-public-key');
+    if (!keyData || !keyData.publicKey) { console.warn('[Push] No VAPID key from server'); return; }
     const sub = await reg.pushManager.subscribe({
       userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+      applicationServerKey: urlBase64ToUint8Array(keyData.publicKey)
     });
     await sbDeletePushSub(waiterId).catch(()=>{});
     await sbSavePushSub(waiterId, sub.toJSON());
@@ -2173,11 +2098,7 @@ function urlBase64ToUint8Array(base64String) {
 
 async function sendPushToWaiters(title, body, url) {
   try {
-    await fetch(PUSH_EDGE_URL, {
-      method: 'POST',
-      headers: {'Content-Type':'application/json', 'Authorization':'Bearer '+SUPA_KEY},
-      body: JSON.stringify({title, body, url})
-    });
+    await api('send-push', {method:'POST', body:{title, body, url}});
   } catch(e) {
     console.warn('[Push] Send failed:', e);
   }
@@ -2185,52 +2106,49 @@ async function sendPushToWaiters(title, body, url) {
 
 // Orders CRUD
 async function sbCreateOrder(tableNumber,items,total,guestSession,comment=''){
-  const res = await supa('orders',{method:'POST',body:{table_number:tableNumber,items,total,status:'new',guest_session:guestSession,comment:comment||null}});
-  if(res&&res[0]) {
-    // log analytics
-    await supa('analytics_events',{method:'POST',prefer:'return=minimal',body:{event_type:'order_placed',table_number:tableNumber,order_id:res[0].id,amount:total}});
+  const res = await api('orders',{method:'POST',body:{table_number:tableNumber,items,total,status:'new',guest_session:guestSession,comment:comment||null}});
+  if(res&&res.id) {
+    api('analytics-events',{method:'POST',body:{event_type:'order_placed',table_number:tableNumber,order_id:res.id,amount:total}}).catch(()=>{});
     for(const it of items) {
-      await supa('analytics_events',{method:'POST',prefer:'return=minimal',body:{event_type:'dish_ordered',dish_id:it.dish_id,dish_name:it.name,table_number:tableNumber,amount:it.price*it.qty}});
+      api('analytics-events',{method:'POST',body:{event_type:'dish_ordered',dish_id:it.dish_id,dish_name:it.name,table_number:tableNumber,amount:it.price*it.qty}}).catch(()=>{});
     }
   }
-  return res;
+  return res ? [res] : null;
 }
 async function sbTakeOrder(orderId,waiterId,waiterName){
-  // Atomic: only take if still 'new'
-  const res = await supa('orders?id=eq.'+orderId+'&status=eq.new',{method:'PATCH',prefer:'return=representation',body:{status:'taken',waiter_id:waiterId,waiter_name:waiterName,taken_at:new Date().toISOString()}});
-  return res && res.length > 0 ? res[0] : null;
+  const res = await api('orders/'+orderId+'/take',{method:'POST',body:{waiter_id:waiterId,waiter_name:waiterName}});
+  return res || null;
 }
-async function sbDeliverOrder(orderId){return await supa('orders?id=eq.'+orderId,{method:'PATCH',prefer:'return=minimal',body:{status:'delivered',delivered_at:new Date().toISOString()}});}
-async function sbCloseOrder(orderId){return await supa('orders?id=eq.'+orderId,{method:'PATCH',prefer:'return=minimal',body:{status:'closed',closed_at:new Date().toISOString()}});}
-async function sbRateOrder(orderId,rating,comment){return await supa('orders?id=eq.'+orderId,{method:'PATCH',prefer:'return=minimal',body:{rating,rating_comment:comment}});}
+async function sbDeliverOrder(orderId){return await api('orders/'+orderId+'/deliver',{method:'POST'});}
+async function sbCloseOrder(orderId){return await api('orders/'+orderId+'/close',{method:'POST'});}
+async function sbRateOrder(orderId,rating,comment){return await api('orders/'+orderId,{method:'PUT',body:{rating,rating_comment:comment}});}
 async function sbGetTodayOrders(){
-  const today = new Date().toISOString().split('T')[0];
-  return await supa('orders?created_at=gte.'+today+'T00:00:00&order=created_at.desc');
+  return await api('orders?today=1');
 }
 
 // Waiter calls
 async function sbCreateWaiterCall(tableNumber){
-  return await supa('waiter_calls',{method:'POST',prefer:'return=representation',body:{table_number:tableNumber,message:'Вызов официанта',status:'pending'}});
+  return await api('waiter-calls',{method:'POST',body:{table_number:tableNumber,message:'Вызов официанта',status:'pending'}});
 }
 async function sbAcknowledgeCall(callId){
-  return await supa('waiter_calls?id=eq.'+callId,{method:'PATCH',prefer:'return=minimal',body:{status:'acknowledged'}});
+  return await api('waiter-calls/'+callId,{method:'PUT',body:{status:'acknowledged'}});
 }
 async function sbGetPendingCalls(){
-  return await supa('waiter_calls?status=eq.pending&order=created_at.desc');
+  return await api('waiter-calls?status=pending');
 }
 
 // Promotions CRUD
 async function sbAddPromotion(data){
-  return await supa('promotions',{method:'POST',prefer:'return=representation',body:{title:data.title,description:data.description||'',image:data.image||'',badge_text:data.badgeText||'',is_active:true,sort_order:0}});
+  return await api('promotions',{method:'POST',body:{title:data.title,description:data.description||'',image:data.image||'',badge_text:data.badgeText||'',is_active:true,sort_order:0}});
 }
 async function sbUpdatePromotion(id,data){
-  return await supa('promotions?id=eq.'+id,{method:'PATCH',prefer:'return=minimal',body:{title:data.title,description:data.description||'',image:data.image||'',badge_text:data.badgeText||'',is_active:data.isActive!==false}});
+  return await api('promotions/'+id,{method:'PUT',body:{title:data.title,description:data.description||'',image:data.image||'',badge_text:data.badgeText||'',is_active:data.isActive!==false}});
 }
 async function sbTogglePromotion(id,isActive){
-  return await supa('promotions?id=eq.'+id,{method:'PATCH',prefer:'return=minimal',body:{is_active:isActive}});
+  return await api('promotions/'+id,{method:'PUT',body:{is_active:isActive}});
 }
 async function sbDeletePromotion(id){
-  return await supa('promotions?id=eq.'+id,{method:'DELETE',prefer:'return=minimal'});
+  return await api('promotions/'+id,{method:'DELETE'});
 }
 
 // ═══════════════════════════════════════════════
@@ -2575,7 +2493,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   initScrollReveal();
 
   loadExtSettings();
-  try { DB = await loadFromSupabase(); } catch(e) { DB = JSON.parse(JSON.stringify(DEFAULT_DATA)); }
+  try { DB = await loadFromDB(); } catch(e) { DB = JSON.parse(JSON.stringify(DEFAULT_DATA)); }
   waiterModeEnabled = DB.settings.waitersEnabled !== false;
   activeCat = (DB.categories.find(c=>c.isActive)||DB.categories[0]||{id:1}).id;
   applyAll();
@@ -3579,18 +3497,8 @@ async function resetOrders() {
   if (!confirm('Вы уверены? Все заказы и аналитика будут удалены навсегда. Блюда, категории и настройки — не тронуты.')) return;
   if (!confirm('Последнее подтверждение: удалить ВСЕ заказы из базы данных?')) return;
   try {
-    // id=gt.0 matches all rows (SERIAL integer id > 0)
-    const results = await Promise.allSettled([
-      supa('orders?id=gt.0', {method:'DELETE', prefer:'return=minimal'}),
-      supa('analytics_events?id=gt.0', {method:'DELETE', prefer:'return=minimal'}),
-      supa('waiter_calls?id=gt.0', {method:'DELETE', prefer:'return=minimal'}),
-    ]);
-    const failed = results.filter(r => r.status === 'rejected');
-    if (failed.length > 0) {
-      showToast('Частичная ошибка — попробуйте ещё раз', 'error');
-    } else {
-      showToast('✅ Все заказы и отчёты удалены');
-    }
+    await api('reset-data', {method:'DELETE'});
+    showToast('✅ Все заказы и отчёты удалены');
     await loadAdminOrders();
     updateAdminStats();
   } catch(e) {
@@ -3605,9 +3513,9 @@ async function setWaiterMode(enabled) {
   if (lbl) lbl.textContent = enabled ? 'Включён' : 'Выключен';
   showToast(enabled ? 'Режим официантов включён' : 'Режим официантов выключен — гости видят чек для кассы');
   applyWaiterCallButton();
-  // Persist to Supabase so all devices see the change
+  // Persist to backend so all devices see the change
   try {
-    await supa('settings?id=eq.1',{method:'PATCH',prefer:'return=minimal',body:{waiters_enabled:enabled}});
+    await api('settings',{method:'PUT',body:{waiters_enabled:enabled}});
   } catch(e) { console.error('setWaiterMode save error',e); }
 }
 
@@ -3617,14 +3525,14 @@ async function addWaiter() {
   const pass=document.getElementById('new-waiter-pass').value.trim();
   if(!name||!login||!pass){showToast('Заполните все поля','error');return;}
   const res = await sbAddWaiter(name,login,pass);
-  if(!res||!res[0]){showToast('Ошибка: логин уже занят','error');return;}
+  if(!res||!res.id){showToast('Ошибка: логин уже занят','error');return;}
   document.getElementById('new-waiter-name').value='';
   document.getElementById('new-waiter-login').value='';
   document.getElementById('new-waiter-pass').value='';
   renderWaitersAdmin(); showToast('Официант добавлен!');
 }
 async function deleteWaiter(id){if(!confirm('Удалить официанта?'))return;await sbDeleteWaiter(id);renderWaitersAdmin();showToast('Удалено');}
-async function toggleWaiterActive(id,current){await supa('waiters?id=eq.'+id,{method:'PATCH',prefer:'return=minimal',body:{is_active:!current}});renderWaitersAdmin();}
+async function toggleWaiterActive(id,current){await api('waiters/'+id,{method:'PUT',body:{is_active:!current}});renderWaitersAdmin();}
 
 // ═══════════════════════════════════════════════
 // ADMIN STOPLIST
@@ -3635,7 +3543,7 @@ function populateStoplistDishSelect() {
 }
 async function renderStoplistAdmin() {
   const list = document.getElementById('stoplist-admin-list'); if(!list) return;
-  const stoplist = await supa('stoplist?select=id,dish_id,reason,created_at') || [];
+  const stoplist = await api('stoplist') || [];
   if (!stoplist.length) { list.innerHTML='<div style="color:#444;font-size:13px;padding:12px 0;">Стоп-лист пуст</div>'; return; }
   list.innerHTML = stoplist.map(s => {
     const d = DB.dishes.find(x=>x.id===s.dish_id);
@@ -3813,7 +3721,7 @@ async function getAnalyticsOrders() {
   if (analyticsPeriod === 'custom') {
     const f = document.getElementById('an-from-date')?.value;
     const t = document.getElementById('an-to-date')?.value;
-    if (!f && !t) return await supa('orders?order=created_at.desc&limit=500') || [];
+    if (!f && !t) return await api('orders?limit=500') || [];
     fromStr = f ? f + 'T00:00:00' : null;
     toStr = t ? t + 'T23:59:59' : null;
   } else if (analyticsPeriod === 'today') {
@@ -3826,10 +3734,10 @@ async function getAnalyticsOrders() {
     fromStr = d.toISOString();
   }
 
-  let query = 'orders?order=created_at.desc&limit=1000';
-  if (fromStr) query += '&created_at=gte.' + encodeURIComponent(fromStr);
-  if (toStr) query += '&created_at=lte.' + encodeURIComponent(toStr);
-  return await supa(query) || [];
+  let query = 'orders?limit=1000';
+  if (fromStr) query += '&from=' + encodeURIComponent(fromStr);
+  if (toStr) query += '&to=' + encodeURIComponent(toStr);
+  return await api(query) || [];
 }
 
 async function renderAnalytics() {
@@ -4011,9 +3919,9 @@ async function doWaiterLogin() {
   const pass=document.getElementById('wl-pass').value;
   const err=document.getElementById('wl-error');
   err.textContent='';
-  const res = await supa(`waiters?login=eq.${encodeURIComponent(login)}&password=eq.${encodeURIComponent(pass)}&is_active=eq.true`);
-  if (res&&res[0]) {
-    currentWaiter=res[0];
+  const res = await api('waiter-login',{method:'POST',body:{login,password:pass}});
+  if (res&&res.id) {
+    currentWaiter=res;
     currentWaiter.is_online = true;
     setWaiterSession(currentWaiter);
     await sbSetWaiterOnline(currentWaiter.id, true);
@@ -4151,7 +4059,7 @@ async function renderWaiterDoneOrders() {
 }
 async function renderWaiterStoplist() {
   const panel=document.getElementById('wpanel-stop'); if(!panel) return;
-  const stoplist = await supa('stoplist?select=dish_id,reason') || [];
+  const stoplist = await api('stoplist') || [];
   if(!stoplist.length){panel.innerHTML=`<div class="wp-empty"><div class="wp-empty-icon">✅</div><div>Стоп-лист пуст</div></div>`;return;}
   panel.innerHTML=stoplist.map(s=>{
     const d=DB.dishes.find(x=>x.id===s.dish_id)||{name:'Блюдо #'+s.dish_id};
